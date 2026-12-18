@@ -1,3 +1,28 @@
-{"product":"JOONS 3.0","module":"JOONS Release 261218","revision":"261218","transport":"stdio","executable":"joons-release","args":["serve"],"tools":[
-{"id":"release.info","category":"Release","description":"Read the build and platform."},
-{"id":"release.verify","category":"Release","description":"Check the installed kit against its local receipt."}]}
+{
+  "product": "JOONS 3.0",
+  "module": "JOONS Release 261218",
+  "revision": "261218",
+  "transport": "stdio",
+  "executable": "joons-release",
+  "args": [
+    "serve"
+  ],
+  "tools": [
+    {
+      "id": "release.info",
+      "category": "Release",
+      "description": "Read the build and platform."
+    },
+    {
+      "id": "release.verify",
+      "category": "Release",
+      "description": "Check the installed kit against its local receipt."
+    }
+  ],
+  "schema_version": 1,
+  "repository": "dbdefault/joons-release",
+  "targets": [
+    "windows-x86_64",
+    "linux-x86_64"
+  ]
+}
