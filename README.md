@@ -1,6 +1,6 @@
 # JOONS Release
 
-A standalone Rust CLI and stdio MCP server for building, verifying and activating JOONS Release. Its two read-only tools report the running revision and check the installed binary. Operators run all changes from the CLI.
+A standalone Rust CLI and stdio MCP server for building, verifying and activating JOONS 3.0 modules. Its two read-only tools report the running revision and check the installed binary. Operators run all changes from the CLI.
 
 [MIT license](LICENSE) · [Tool manifest](module.json) · [Contributor guide](AGENTS.md)
 
@@ -17,11 +17,24 @@ cargo build --release --workspace --locked
 ./target/release/joons-release ci
 ```
 
-The first binary is a bootstrap build. Use the directory printed by ci for distribution. The command clones the exact commit locally, runs locked tests and builds, records the Git tree and toolchain, checks the two tools over stdio, then tests activation twice in a temporary directory. The last JSON line contains dir, commit and receipt. The command refuses dirty trees and existing output folders. Move a previous output aside before repeating the same build. The current profile builds this repository's own Release package.
+The first binary is a bootstrap build. Use the directory printed by ci for distribution. The command clones the exact commit locally, runs locked tests and builds, records the Git tree and toolchain, checks the complete declared tool set and calls every read-only tool over stdio, then tests activation twice in a temporary directory. The last JSON line contains dir, commit and receipt. The command refuses dirty trees and existing output folders. Move a previous output aside before repeating the same build. The default source is the current Git repository. Run an absolute path to the Release binary from a different module root to package that module.
+
+## Package another module
+
+Use an operator-reviewed [version 1 manifest](release/module.schema.json) in module.json at the root of a Rust workspace with Cargo.lock and LICENSE. Match the repository basename to the executable. Each tool must accept an empty object for a safe default probe, declare read-only access and return structured content. CI refuses unexpected, missing and duplicate tool names. Use Developer for detailed argument and live result validation. The supported targets are native Linux and Windows x86_64.
+
+```sh
+cd /path/to/joons-developer
+/path/to/joons-release ci --include-bin example
+```
+
+Use ci alone for a single binary. Repeat --include-bin for required companion Cargo binaries, using lowercase basenames without extensions. Local CI runs fmt, Clippy with warnings denied, locked tests and a release build. The receipt binds the module metadata, executable, companions and license to the commit and platform. SHA256SUMS covers these files and the receipt. Verify the receipt digest via a separate trusted channel. The checksum list alone cannot prove who published a build.
+
+Keep a separate installation root per repository. Apply places a hash-named copy of the trusted Release launcher in that root and returns a client entry keyed by the installed executable. Keep the launcher until no clients reference it. A legacy 261218 Release package without module.json remains verifiable. Rebuild it with the new manifest before publishing.
 
 ## Verify the local build
 
-In the repository root, replace YOUR_BUILD_DIR and YOUR_RECEIPT_SHA256 with the dir and receipt from the last JSON line. Keep the executable, receipt.json and LICENSE together. For a package received from someone else, verify the entire archive against a trusted checksum before executing it.
+In the repository root, replace YOUR_BUILD_DIR and YOUR_RECEIPT_SHA256 with the dir and receipt from the last JSON line. Keep the entire package together. For a package received from someone else, verify the entire archive against a trusted checksum before executing it.
 
 Linux
 
@@ -35,7 +48,7 @@ Windows PowerShell
 .\target\release\joons-release.exe verify YOUR_BUILD_DIR --receipt YOUR_RECEIPT_SHA256
 ```
 
-The verify command starts the candidate and calls both MCP tools. Check that ok is true and that commit matches the output of `git rev-parse HEAD`.
+The verify command starts the candidate and calls the declared MCP tools. Check that ok is true and that commit matches the output of `git rev-parse HEAD`.
 
 ## Optional local installation
 
@@ -80,9 +93,9 @@ A local receipt check assumes the surrounding installation is trusted. A missing
 Maintainers can run the following command with an authenticated GitHub CLI and Betterleaks on PATH. Review all tracked files and history first.
 
 ```sh
-./target/release/joons-release publish DIR --confirm FULL_COMMIT_SHA --receipt YOUR_RECEIPT_SHA256
+./target/release/joons-release publish DIR --repository OWNER/joons-MODULE --confirm FULL_COMMIT_SHA --receipt YOUR_RECEIPT_SHA256
 ```
 
-The command checks the clean local commit, receipt, actual MCP calls, [skip ci] marker and exact HTTPS push origin. It runs Betterleaks, pushes the approved commit to dbdefault/joons-release main without force and compares the GitHub commit. Create a tag and upload archives separately with GitHub CLI. Include a receipt hash per platform.
+The command checks the clean local commit, receipt, actual MCP calls, [skip ci] marker and exact HTTPS push origin. It runs Betterleaks, requires the explicit repository to match the manifest, receipt and unique origin push URL, pushes that commit to main without force and compares the GitHub commit. Create a tag and upload archives separately with GitHub CLI. Include a receipt hash per platform.
 
 Roll out one host at a time. Apply locks the root, copies files into a hash-specific directory, probes the candidate, switches current.json and probes again. If the second probe fails, the previous pointer is restored and checked. A first installation has no previous version. Inspect history.jsonl for switch and rollback events. If an external client fails, stop the rollout and repeat apply with the previous slot and its trusted receipt hash. Reconnect and check both tools before continuing. Slots remain on disk until the operator removes them.

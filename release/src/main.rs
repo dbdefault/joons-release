@@ -21,7 +21,8 @@ use std::{
 };
 const SHA: &str = env!("KIT_SHA");
 const REV: &str = "261218";
-const NAMES: [&str; 1] = ["joons-release"];
+mod manifest;
+use manifest::Module;
 fn filename(n: &str) -> String {
     format!("{n}{EXE_SUFFIX}")
 }
@@ -31,10 +32,9 @@ fn digest(path: &Path) -> Result<String> {
 fn identity() -> Value {
     json!({"product":"JOONS 3.0","module":"JOONS Release 261218","revision":REV,"commit":SHA,"os":OS,"arch":ARCH})
 }
-fn hashes(dir: &Path) -> Result<Value> {
+fn hashes(dir: &Path, names: Vec<String>) -> Result<Value> {
     let mut obj = json!({});
-    for n in NAMES {
-        let f = filename(n);
+    for f in names {
         let p = dir.join(&f);
         ensure!(p.symlink_metadata()?.is_file(), "invalid file");
         obj[f] = json!(digest(&p)?);
@@ -48,15 +48,36 @@ fn verify(dir: &Path, pin: Option<&str>) -> Result<Value> {
         ensure!(hash == p, "receipt mismatch")
     }
     let r: Value = serde_json::from_slice(&fs::read(path)?)?;
+    let legacy = r.get("repository").is_none();
+    ensure!(
+        !legacy || !dir.join("module.json").try_exists()?,
+        "unexpected manifest"
+    );
+    let module = Module::installed(dir)?;
+    let files = if legacy {
+        vec![filename(&module.executable)]
+    } else {
+        ensure!(
+            r["repository"] == module.repository
+                && r["module"] == module.module
+                && r["executable"] == module.executable,
+            "manifest mismatch"
+        );
+        module.files(&serde_json::from_value::<Vec<String>>(
+            r["companions"].clone(),
+        )?)?
+    };
     ensure!(
         r["os"] == OS
             && r["arch"] == ARCH
-            && r["revision"] == REV
+            && r["revision"] == module.revision
             && r["passed"] == true
-            && r["files"] == hashes(dir)?,
+            && r["files"] == hashes(dir, files)?,
         "build mismatch"
     );
-    Ok(json!({"ok":true,"commit":r["commit"],"receipt":hash}))
+    Ok(
+        json!({"ok":true,"commit":r["commit"],"receipt":hash,"executable":module.executable,"repository":module.repository}),
+    )
 }
 #[derive(Clone)]
 struct Kit {
@@ -92,8 +113,15 @@ impl Kit {
     }
 }
 async fn smoke(dir: &Path, sha: &str) -> Result<()> {
-    let mut c = tokio::process::Command::new(dir.join(filename("joons-release")));
-    c.arg("serve").kill_on_drop(true);
+    let module = Module::installed(dir)?;
+    let mut c =
+        tokio::process::Command::new(dir.canonicalize()?.join(filename(&module.executable)));
+    c.args(&module.args).env_clear().kill_on_drop(true);
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        c.env("SystemRoot", root);
+    }
+
     let client = ()
         .serve(
             TokioChildProcess::builder(c)
@@ -103,20 +131,27 @@ async fn smoke(dir: &Path, sha: &str) -> Result<()> {
         )
         .await?;
     let tools = client.list_all_tools().await?;
-    ensure!(tools.len() == 2, "unexpected catalog");
-    for id in ["release.info", "release.verify"] {
+    ensure!(tools.len() == module.tools.len(), "unexpected catalog");
+    for tool in &module.tools {
+        let id = tool.id.as_str();
         ensure!(
             tools.iter().any(|t| t.name == id
                 && t.annotations.as_ref().and_then(|a| a.read_only_hint) == Some(true)),
             "missing {id}"
         );
-        let r = client.call_tool(CallToolRequestParams::new(id)).await?;
+    }
+    for tool in &module.tools {
+        let id = tool.id.as_str();
+        let r = client
+            .call_tool(CallToolRequestParams::new(id.to_owned()).with_arguments(Default::default()))
+            .await?;
         let v = r.structured_content.context("empty response")?;
         ensure!(
             r.is_error != Some(true)
                 && match id {
                     "release.info" => v["commit"] == sha,
-                    _ => v["ok"] == true && v["commit"] == sha,
+                    "release.verify" => v["ok"] == true && v["commit"] == sha,
+                    _ => !v.is_null() && v["ok"] != false,
                 },
             "probe failed {id}"
         );
@@ -150,7 +185,7 @@ fn save(p: &Path, v: &Value) -> Result<()> {
     tmp.persist(p)?;
     Ok(())
 }
-async fn ci() -> Result<Value> {
+async fn ci(companions: Vec<String>) -> Result<Value> {
     let sha = head()?;
     let mut r = identity();
     r["commit"] = json!(sha);
@@ -164,6 +199,30 @@ async fn ci() -> Result<Value> {
     run(Command::new("git")
         .current_dir(work.path())
         .args(["checkout", "-q", "--detach", &sha]))?;
+    let module = Module::read(work.path())?;
+    r["module"] = json!(module.module);
+    r["repository"] = json!(module.repository);
+    r["executable"] = json!(module.executable);
+    r["revision"] = json!(module.revision);
+    for args in [
+        vec!["fmt", "--all", "--check"],
+        vec![
+            "clippy",
+            "--workspace",
+            "--locked",
+            "--all-targets",
+            "--release",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    ] {
+        run(Command::new("cargo")
+            .current_dir(work.path())
+            .env("JOONS_BUILD_SHA", &sha)
+            .env("CARGO_TARGET_DIR", work.path().join("target"))
+            .args(args))?;
+    }
     let target = work.path().join("target");
     for action in ["test", "build"] {
         run(Command::new("cargo")
@@ -173,16 +232,36 @@ async fn ci() -> Result<Value> {
             .args([action, "--release", "--workspace", "--locked"]))?;
     }
     let dir = target.join("release");
-    r["files"] = hashes(&dir)?;
-    r["passed"] = json!(true);
-    r["checks"] = json!(["cargo test", "MCP list + two calls", "two activations"]);
     let tmp = tempfile::tempdir()?;
-    for name in NAMES {
-        let f = filename(name);
-        fs::copy(dir.join(&f), tmp.path().join(f))?;
+    let files = module.files(&companions)?;
+    r["companions"] = json!(companions);
+    for f in files.clone() {
+        let base = match f.as_str() {
+            "module.json" | "LICENSE" => work.path(),
+            _ => dir.as_path(),
+        };
+        ensure!(
+            base.join(&f).symlink_metadata()?.is_file(),
+            "invalid artifact"
+        );
+        fs::copy(base.join(&f), tmp.path().join(f))?;
     }
+    r["files"] = hashes(tmp.path(), files.clone())?;
+    r["passed"] = json!(true);
+    r["checks"] = json!([
+        "fmt",
+        "clippy",
+        "cargo test",
+        "cargo build",
+        "MCP catalog and calls",
+        "two activations"
+    ]);
     save(&tmp.path().join("receipt.json"), &r)?;
-    fs::copy(work.path().join("LICENSE"), tmp.path().join("LICENSE"))?;
+    let mut sums = String::new();
+    for f in files.into_iter().chain(["receipt.json".into()]) {
+        sums.push_str(&format!("{}  {f}\n", digest(&tmp.path().join(&f))?));
+    }
+    fs::write(tmp.path().join("SHA256SUMS"), sums)?;
     probe(tmp.path(), &sha).await?;
     let sandbox = tempfile::tempdir()?;
     let pin = digest(&tmp.path().join("receipt.json"))?;
@@ -197,7 +276,7 @@ async fn ci() -> Result<Value> {
         let e = e?;
         fs::copy(e.path(), dst.join(e.file_name()))?;
     }
-    fs::copy("LICENSE", dst.join("LICENSE"))?;
+
     let mut result = verify(&dst, Some(&digest(&tmp.path().join("receipt.json"))?))?;
     result["dir"] = json!(dst);
     Ok(result)
@@ -226,19 +305,37 @@ async fn apply(src: &Path, root: &Path, pin: &str) -> Result<Value> {
     lock.try_lock()?;
     let dir = root.join(pin);
     let ptr = root.join("current.json");
+    let source = std::env::current_exe()?;
+    let launcher_hash = digest(&source)?;
+    let launcher = root.join(filename(&format!("launcher-{launcher_hash}")));
+    if !launcher.try_exists()? {
+        fs::copy(&source, &launcher)?;
+    }
+    ensure!(
+        launcher.symlink_metadata()?.is_file() && digest(&launcher)? == launcher_hash,
+        "launcher mismatch"
+    );
     let prev = if ptr.try_exists()? {
-        active(&root)?;
+        let (old, _) = active(&root)?;
+        ensure!(
+            Module::installed(&old)?.repository == r["repository"],
+            "different module in installation root"
+        );
         Some(serde_json::from_slice::<Value>(&fs::read(&ptr)?)?)
     } else {
         None
     };
     if !dir.try_exists()? {
         let tmp = tempfile::tempdir_in(&root)?;
-        for f in NAMES
-            .map(filename)
-            .into_iter()
-            .chain(["receipt.json".into(), "LICENSE".into()])
-        {
+        let files = if src.join("module.json").try_exists()? {
+            let receipt: Value = serde_json::from_slice(&fs::read(src.join("receipt.json"))?)?;
+            Module::read(src)?.files(&serde_json::from_value::<Vec<String>>(
+                receipt["companions"].clone(),
+            )?)?
+        } else {
+            vec![filename("joons-release"), "LICENSE".into()]
+        };
+        for f in files.into_iter().chain(["receipt.json".into()]) {
             fs::copy(src.join(&f), tmp.path().join(&f))?;
         }
         verify(tmp.path(), Some(pin))?;
@@ -274,7 +371,7 @@ async fn apply(src: &Path, root: &Path, pin: &str) -> Result<Value> {
     }
     writeln!(audit, "{}", json!({"healthy":pin}))?;
     Ok(
-        json!({"active":r,"mcpServers":{"joons-release":{"command":std::env::current_exe()?,"args":["start",root]}}}),
+        json!({"active":r,"mcpServers":{(r["executable"].as_str().context("module")?):{"command":launcher,"args":["start",root]}}}),
     )
 }
 #[derive(Parser)]
@@ -287,7 +384,10 @@ struct Cli {
 enum Action {
     Serve,
     Info,
-    Ci,
+    Ci {
+        #[arg(long = "include-bin")]
+        companions: Vec<String>,
+    },
     Verify {
         dir: PathBuf,
         #[arg(long)]
@@ -303,6 +403,8 @@ enum Action {
         root: PathBuf,
     },
     Publish {
+        #[arg(long)]
+        repository: String,
         dir: PathBuf,
         #[arg(long)]
         confirm: String,
@@ -324,7 +426,7 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         Action::Info => identity(),
-        Action::Ci => ci().await?,
+        Action::Ci { companions } => ci(companions).await?,
         Action::Verify { dir, receipt } => {
             let r = verify(&dir, Some(&receipt))?;
             probe(&dir, r["commit"].as_str().context("commit")?).await?;
@@ -333,10 +435,12 @@ async fn main() -> Result<()> {
         Action::Apply { dir, root, confirm } => apply(&dir, &root, &confirm).await?,
         Action::Start { root } => {
             let (d, _) = active(&root)?;
-            run(Command::new(d.join(filename("joons-release"))).arg("serve"))?;
+            let module = Module::installed(&d)?;
+            run(Command::new(d.join(filename(&module.executable))).args(module.args))?;
             return Ok(());
         }
         Action::Publish {
+            repository,
             dir,
             confirm,
             receipt,
@@ -349,13 +453,23 @@ async fn main() -> Result<()> {
                 "approval mismatch"
             );
             probe(&dir, &confirm).await?;
-            let repo = "dbdefault/joons-release";
+            let repo = &repository;
             ensure!(
-                read("git", &["remote", "get-url", "--push", "origin"])?
+                r["repository"] == repository
+                    && Module::read(Path::new("."))?.repository == repository,
+                "repository approval mismatch"
+            );
+            ensure!(
+                digest(Path::new("module.json"))? == digest(&dir.join("module.json"))?,
+                "manifest mismatch"
+            );
+            ensure!(
+                read("git", &["remote", "get-url", "--push", "--all", "origin"])?
                     == format!("https://github.com/{repo}.git"),
                 "wrong origin"
             );
             run(Command::new("betterleaks").args(["git", "--redact", "."]))?;
+            ensure!(head()? == confirm, "source changed");
             run(Command::new("git").args([
                 "push",
                 "origin",
@@ -381,11 +495,9 @@ mod tests {
     fn changed_bytes_rejected() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let d = tmp.path();
-        for n in NAMES {
-            fs::write(d.join(filename(n)), n)?;
-        }
+        fs::write(d.join(filename("joons-release")), "joons-release")?;
         let mut r = identity();
-        r["files"] = hashes(d)?;
+        r["files"] = hashes(d, vec![filename("joons-release")])?;
         r["passed"] = json!(true);
         save(&d.join("receipt.json"), &r)?;
         let pin = digest(&d.join("receipt.json"))?;
@@ -393,6 +505,29 @@ mod tests {
         assert!(verify(d, Some("bad")).is_err());
         fs::write(d.join(filename("joons-release")), "oops")?;
         assert!(verify(d, Some(&pin)).is_err());
+        Ok(())
+    }
+    #[test]
+    fn manifest_bounds() -> Result<()> {
+        let mut doc: Value = serde_json::from_str(include_str!("../../module.json"))?;
+        doc["executable"] = json!("joons-demo");
+        doc["repository"] = json!("sample/joons-demo");
+        let m = Module::parse(&serde_json::to_vec(&doc)?)?;
+        assert!(m.files(&["../escape".into()]).is_err());
+        assert!(m.files(&["joons-demo".into()]).is_err());
+        assert!(m.files(&["example".into()])?.contains(&filename("example")));
+        for (k, bad) in [
+            ("args", json!(["run"])),
+            ("repository", json!("sample/joons-other")),
+            ("executable", json!("../escape")),
+            ("tools", json!([])),
+        ] {
+            let mut altered = doc.clone();
+            altered[k] = bad;
+            assert!(Module::parse(&serde_json::to_vec(&altered)?).is_err());
+        }
+        doc["tools"][1]["id"] = doc["tools"][0]["id"].clone();
+        assert!(Module::parse(&serde_json::to_vec(&doc)?).is_err());
         Ok(())
     }
     #[test]
