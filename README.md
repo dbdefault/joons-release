@@ -21,7 +21,7 @@ The first binary is a bootstrap build. Use the directory printed by ci for distr
 
 ## Package another module
 
-Use an operator-reviewed [version 1 manifest](release/module.schema.json) in module.json at the root of a Rust workspace with Cargo.lock and LICENSE. Match the repository basename to the executable. Each tool must accept an empty object for a safe default probe, declare read-only access and return structured content. CI refuses unexpected, missing and duplicate tool names. Use Developer for detailed argument and live result validation. The supported targets are native Linux and Windows x86_64.
+Use an operator-reviewed [version 1 manifest](release/module.schema.json) in module.json at the root of a Rust workspace with Cargo.lock and LICENSE. Match the repository basename to the executable. Each read-only tool must accept an empty object for a safe default probe, declare read-only access and return structured content. CI refuses unexpected, missing and duplicate tool names. Use Developer for detailed argument and live result validation. The supported targets are native Linux and Windows x86_64.
 
 ```sh
 cd /path/to/joons-developer
@@ -99,3 +99,19 @@ Maintainers can run the following command with an authenticated GitHub CLI and B
 The command checks the clean local commit, receipt, actual MCP calls, [skip ci] marker and exact HTTPS push origin. It runs Betterleaks, requires the explicit repository to match the manifest, receipt and unique origin push URL, pushes that commit to main without force and compares the GitHub commit. Create a tag and upload archives separately with GitHub CLI. Include a receipt hash per platform.
 
 Roll out one host at a time. Apply locks the root, copies files into a hash-specific directory, probes the candidate, switches current.json and probes again. If the second probe fails, the previous pointer is restored and checked. A first installation has no previous version. Inspect history.jsonl for switch and rollback events. If an external client fails, stop the rollout and repeat apply with the previous slot and its trusted receipt hash. Reconnect and check both tools before continuing. Slots remain on disk until the operator removes them.
+
+
+## Mixed tool contracts
+
+A version 1 manifest defaults to read-only calls. Require at least one safe call.
+For each state-changing tool declare `"metadata_only": true` and an exact
+`input_schema` object. The live annotations must explicitly set readOnlyHint
+to false and destructiveHint to true. Both probes validate the full catalog
+before calling only read-only tools. Neither probe authorizes changes.
+Older checkers reject the extended manifest. Upgrade both before use.
+
+Developer requires --module and a matching contract entry with metadata_only
+set to true, the same schema in schema, empty arguments and no expected or
+output_schema field. Release records skipped mutation IDs in the receipt.
+JOONS_CONTRACT_PROBE=1 selects an isolated stdio test configuration on
+supporting servers. This does not validate a live deployment or OAuth.

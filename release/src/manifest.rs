@@ -13,6 +13,9 @@ pub struct Module {
 #[derive(Deserialize)]
 pub struct Tool {
     pub id: String,
+    #[serde(default)]
+    pub metadata_only: bool,
+    pub input_schema: Option<Value>,
 }
 
 impl Module {
@@ -30,6 +33,10 @@ impl Module {
         );
         let mut ids = std::collections::HashSet::new();
         ensure!(m.tools.iter().all(|t| ids.insert(&t.id)), "duplicate tool");
+        ensure!(
+            m.tools.iter().any(|t| !t.metadata_only),
+            "no read-only probe"
+        );
         Ok(m)
     }
     pub fn read(dir: &Path) -> Result<Self> {

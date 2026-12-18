@@ -116,10 +116,15 @@ async fn smoke(dir: &Path, sha: &str) -> Result<()> {
     let module = Module::installed(dir)?;
     let mut c =
         tokio::process::Command::new(dir.canonicalize()?.join(filename(&module.executable)));
-    c.args(&module.args).env_clear().kill_on_drop(true);
+    c.args(&module.args)
+        .env_clear()
+        .env("JOONS_CONTRACT_PROBE", "1")
+        .kill_on_drop(true);
     #[cfg(windows)]
     if let Some(root) = std::env::var_os("SystemRoot") {
-        c.env("SystemRoot", root);
+        c.env("SystemRoot", root)
+            .env("TEMP", std::env::temp_dir())
+            .env("TMP", std::env::temp_dir());
     }
 
     let client = ()
@@ -134,13 +139,33 @@ async fn smoke(dir: &Path, sha: &str) -> Result<()> {
     ensure!(tools.len() == module.tools.len(), "unexpected catalog");
     for tool in &module.tools {
         let id = tool.id.as_str();
+        let entry = tools
+            .iter()
+            .find(|t| t.name == id)
+            .with_context(|| format!("missing {id}"))?;
+        let hints = entry
+            .annotations
+            .as_ref()
+            .context("missing tool annotations")?;
         ensure!(
-            tools.iter().any(|t| t.name == id
-                && t.annotations.as_ref().and_then(|a| a.read_only_hint) == Some(true)),
-            "missing {id}"
+            hints.read_only_hint == Some(!tool.metadata_only),
+            "access mismatch {id}"
         );
+        let input = Value::Object(entry.input_schema.as_ref().clone());
+        let validator = jsonschema::validator_for(&input)?;
+        if tool.metadata_only {
+            ensure!(
+                hints.destructive_hint == Some(true) && tool.input_schema.as_ref() == Some(&input),
+                "mutation contract mismatch {id}"
+            );
+        } else {
+            ensure!(
+                validator.is_valid(&json!({})),
+                "invalid default arguments {id}"
+            );
+        }
     }
-    for tool in &module.tools {
+    for tool in module.tools.iter().filter(|t| !t.metadata_only) {
         let id = tool.id.as_str();
         let r = client
             .call_tool(CallToolRequestParams::new(id.to_owned()).with_arguments(Default::default()))
@@ -149,7 +174,7 @@ async fn smoke(dir: &Path, sha: &str) -> Result<()> {
         ensure!(
             r.is_error != Some(true)
                 && match id {
-                    "release.info" => v["commit"] == sha,
+                    "release.info" | "gateway.info" => v["commit"] == sha,
                     "release.verify" => v["ok"] == true && v["commit"] == sha,
                     _ => !v.is_null() && v["ok"] != false,
                 },
@@ -247,6 +272,14 @@ async fn ci(companions: Vec<String>) -> Result<Value> {
         fs::copy(base.join(&f), tmp.path().join(f))?;
     }
     r["files"] = hashes(tmp.path(), files.clone())?;
+    r["metadata_only"] = json!(
+        module
+            .tools
+            .iter()
+            .filter(|t| t.metadata_only)
+            .map(|t| &t.id)
+            .collect::<Vec<_>>()
+    );
     r["passed"] = json!(true);
     r["checks"] = json!([
         "fmt",
@@ -505,6 +538,19 @@ mod tests {
         assert!(verify(d, Some("bad")).is_err());
         fs::write(d.join(filename("joons-release")), "oops")?;
         assert!(verify(d, Some(&pin)).is_err());
+        Ok(())
+    }
+    #[test]
+    fn mixed_metadata_requires_schema_and_safe_probe() -> Result<()> {
+        let mut m: Value = serde_json::from_str(include_str!("../../module.json"))?;
+        m["tools"][1]["metadata_only"] = json!(true);
+        assert!(Module::parse(&serde_json::to_vec(&m)?).is_err());
+        m["tools"][1]["input_schema"] = json!({"type":"object"});
+        let parsed = Module::parse(&serde_json::to_vec(&m)?)?;
+        assert_eq!(parsed.tools.iter().filter(|t| !t.metadata_only).count(), 1);
+        m["tools"][0]["metadata_only"] = json!(true);
+        m["tools"][0]["input_schema"] = json!({"type":"object"});
+        assert!(Module::parse(&serde_json::to_vec(&m)?).is_err());
         Ok(())
     }
     #[test]
