@@ -1,0 +1,7 @@
+/target/
+/.tools/
+/out/
+/dist/
+.env
+*.log
+/*.tar.gz
