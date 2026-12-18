@@ -2,37 +2,58 @@
 
 A standalone Rust CLI and stdio MCP server for building, verifying and activating JOONS Release. Its two read-only tools report the running revision and check the installed binary. Operators run all changes from the CLI.
 
-[Download 261218](https://github.com/dbdefault/joons-release/releases/tag/261218) · [MIT license](LICENSE) · [Tool manifest](module.json)
+[MIT license](LICENSE) · [Tool manifest](module.json) · [Contributor guide](AGENTS.md)
 
-## Install a verified package
+Revision **261218** is a source release. It runs independently and requires no other JOONS repository. Build from a Git checkout so the release receipt can identify your source commit.
 
-Download the archive for your OS. Compare its SHA-256 with the release notes **before** running any binary. Extract it into a trusted, access-controlled directory. Keep the executable, LICENSE and receipt.json together. Use the receipt hash from the release notes for the commands below.
+## Build from source
 
-Linux (x86-64)
+Use a clean Git checkout, Rust with edition 2024 support, Cargo, a native linker and Git. Work in the repository root. Only build trusted commits. Cargo builds can execute code.
 
 ```sh
-sha256sum joons-release-261218-linux-x86_64.zip
-unzip joons-release-261218-linux-x86_64.zip -d kit
-cd kit
-./joons-release verify . --receipt YOUR_RECEIPT_SHA256
-./joons-release apply . "$HOME/.local/share/joons-release" --confirm YOUR_RECEIPT_SHA256
+git clone https://github.com/dbdefault/joons-release.git
+cd joons-release
+cargo build --release --workspace --locked
+./target/release/joons-release ci
 ```
 
-Windows (x64 PowerShell)
+The first binary is a bootstrap build. Use the directory printed by ci for distribution. The command clones the exact commit locally, runs locked tests and builds, records the Git tree and toolchain, checks the two tools over stdio, then tests activation twice in a temporary directory. The last JSON line contains dir, commit and receipt. The command refuses dirty trees and existing output folders. Move a previous output aside before repeating the same build. The current profile builds this repository's own Release package.
+
+## Verify the local build
+
+In the repository root, replace YOUR_BUILD_DIR and YOUR_RECEIPT_SHA256 with the dir and receipt from the last JSON line. Keep the executable, receipt.json and LICENSE together. For a package received from someone else, verify the entire archive against a trusted checksum before executing it.
+
+Linux
+
+```sh
+./target/release/joons-release verify YOUR_BUILD_DIR --receipt YOUR_RECEIPT_SHA256
+```
+
+Windows PowerShell
 
 ```powershell
-Get-FileHash .\joons-release-261218-windows-x86_64.zip
-Expand-Archive .\joons-release-261218-windows-x86_64.zip .\kit
-Set-Location .\kit
-.\joons-release.exe verify . --receipt YOUR_RECEIPT_SHA256
-.\joons-release.exe apply . "$env:LOCALAPPDATA\joons-release" --confirm YOUR_RECEIPT_SHA256
+.\target\release\joons-release.exe verify YOUR_BUILD_DIR --receipt YOUR_RECEIPT_SHA256
 ```
 
-Use a dedicated installation root. The receipt pins the platform, build commit and executable hash. Keep the expected hash outside the installation. These checks detect differences against the supplied hash. They do not authenticate the publisher.
+The verify command starts the candidate and calls both MCP tools. Check that ok is true and that commit matches the output of `git rev-parse HEAD`.
+
+## Optional local installation
+
+Use a dedicated, access-controlled directory. Keep a stable copy of the launcher at the path you give your MCP client.
+
+```sh
+./target/release/joons-release apply YOUR_BUILD_DIR "$HOME/.local/share/joons-release" --confirm YOUR_RECEIPT_SHA256
+```
+
+```powershell
+.\target\release\joons-release.exe apply YOUR_BUILD_DIR "$env:LOCALAPPDATA\joons-release" --confirm YOUR_RECEIPT_SHA256
+```
+
+The receipt pins the platform, build commit and executable hash. Keep the expected hash outside the installation. These checks detect differences against the supplied hash. They do not authenticate the publisher.
 
 ## Connect an AI client
 
-For a single version, merge this entry into the client's MCP configuration. Replace the command with an absolute path. Windows paths in JSON use doubled backslashes and the .exe suffix.
+Use the executable from the verified output directory. For a single version, merge this entry into the client's MCP configuration. Replace the command with an absolute path. Windows paths in JSON use doubled backslashes and the .exe suffix.
 
 ```json
 {
@@ -53,19 +74,6 @@ For version switching, use the mcpServers entry printed by apply instead. Keep t
 | release.verify | {} | Expect ok=true and compare receipt with the trusted hash. |
 
 A local receipt check assumes the surrounding installation is trusted. A missing or mismatched receipt returns UNVERIFIED_BUILD. No network listener or shell tool is exposed.
-
-## Build from source
-
-Use a clean Git checkout, Rust with edition 2024 support, Cargo, a native linker and Git. Work in the repository root. Only build trusted commits. Cargo builds can execute code.
-
-```sh
-git clone https://github.com/dbdefault/joons-release.git
-cd joons-release
-cargo build --release --workspace --locked
-./target/release/joons-release ci
-```
-
-The first binary is a bootstrap build. Use the directory printed by ci for distribution. The command clones the exact commit locally, runs locked tests and builds, records the Git tree and toolchain, checks the two tools over stdio, then tests activation twice in a temporary directory. The last JSON line contains dir, commit and receipt. The command refuses dirty trees and existing output folders. Move a previous output aside before repeating the same build. The current profile builds this repository's own Release package.
 
 ## Publish and recover
 
