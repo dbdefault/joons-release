@@ -4,6 +4,8 @@ A standalone Rust CLI and stdio MCP server for building, verifying and activatin
 
 [MIT license](LICENSE) · [Tool manifest](module.json) · [Contributor guide](AGENTS.md)
 
+Maintainers: use the [maintenance manual](MAINTENANCE.md) for packaging, receipt verification, activation recovery and the distinction between local probes and live operation. For `UNVERIFIED_BUILD`, inspect the installed receipt and trusted digest before changing anything.
+
 Revision **261218** is a source release. It runs independently and requires no other JOONS repository. Build from a Git checkout so the release receipt can identify your source commit.
 
 ## Build from source
