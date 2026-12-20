@@ -23,7 +23,9 @@ The first binary is a bootstrap build. Use the directory printed by ci for distr
 
 ## Package another module
 
-Use an operator-reviewed [version 1 manifest](release/module.schema.json) in module.json at the root of a Rust workspace with Cargo.lock and LICENSE. Match the repository basename to the executable. Each read-only tool must accept an empty object for a safe default probe, declare read-only access and return structured content. CI refuses unexpected, missing and duplicate tool names. Use Developer for detailed argument and live result validation. The supported targets are native Linux and Windows x86_64.
+Use an operator-reviewed [version 1 manifest](release/module.schema.json) in module.json at the root of a Rust workspace with Cargo.lock and LICENSE. Match the repository basename to the executable. Each read-only tool must accept its probe arguments (default `{}`), declare read-only access and return structured content. CI refuses unexpected, missing and duplicate tool names. Use Developer for detailed argument and live result validation. The supported targets are native Linux and Windows x86_64.
+
+For required inputs use `joons-release ci --contract search.contract.json` with a tracked Developer v1 suite at the repository root. Review it first: read-only arguments become public receipt data and are replayed during verification, activation and recovery. Use only non-sensitive fixtures on servers supporting isolated probes. Never include credentials or private data. Use a contract-aware Release on every target; old versions still send `{}`.
 
 ```sh
 cd /path/to/joons-developer

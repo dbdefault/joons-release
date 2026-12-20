@@ -18,7 +18,7 @@ Use a clean Git checkout, Git, Rust edition 2024 support, Cargo and a native lin
 
 `ci` refuses a dirty tree and an existing output directory. It clones the exact commit locally, runs formatting, Clippy with warnings denied, locked tests and release build, probes the complete MCP catalog and safe calls, then tests activation twice in a temporary directory. Its last JSON line supplies `dir`, `commit` and `receipt`. Receipts bind module metadata, binaries and license to commit and platform; `SHA256SUMS` covers package files and receipt. Keep the entire package together.
 
-For each normal tool the manifest requires a safe `{}` probe and read-only annotation; unexpected, missing or duplicate IDs fail. Mixed version 1 manifests can declare mutation tools as `metadata_only` with exact `input_schema`, `readOnlyHint=false` and `destructiveHint=true`. They are checked but not called, and skipped IDs are recorded in the receipt. At least one safe call is required.
+Each normal tool needs a safe probe and read-only annotation. Inputs default to `{}`. With `--contract NAME`, CI reads a reviewed Developer v1 suite from the committed repository root. Its serve arguments, IDs and access classifications must match. Only public read-only fixtures belong in `probe_arguments` in the receipt. Mixed version 1 manifests can declare mutation tools as `metadata_only` with exact `input_schema`, `readOnlyHint=false` and `destructiveHint=true`. They are checked but not called, and skipped IDs are recorded in the receipt. At least one safe call is required.
 
 ## Synthetic local walkthrough
 
@@ -42,7 +42,7 @@ The `mcpServers` entry returned by apply uses the stable launcher. `start` verif
 | Symptom | Next investigation |
 |---|---|
 | Dirty tree or output exists | Inspect checkout and destination; preserve existing output rather than overwriting it. |
-| Manifest or catalog mismatch | Compare repository basename, executable, full tool IDs, annotations and safe `{}` schemas with the manifest. |
+| Manifest or catalog mismatch | Compare repository basename, executable, full tool IDs, annotations and probe inputs with the manifest and server schemas. |
 | Receipt mismatch or `UNVERIFIED_BUILD` | Compare the independently trusted receipt digest, package contents, platform, revision and embedded commit; do not replace the pin merely to pass. |
 | Candidate probe fails | Inspect stdio framing, safe responses and candidate dependencies. A probe runs code: trust the package first. |
 | Post-switch probe or client fails | Stop rollout; inspect pointer and history, then follow the operator rollback procedure above. First installation has no earlier pointer to restore. |
@@ -61,7 +61,7 @@ These forms come from `Action` in [release/src/main.rs](release/src/main.rs); co
 ```text
 joons-release serve
 joons-release info
-joons-release ci [--include-bin NAME ...]
+joons-release ci [--include-bin NAME ...] [--contract NAME]
 joons-release verify DIR --receipt RECEIPT_SHA256
 joons-release apply DIR ROOT --confirm RECEIPT_SHA256
 joons-release start ROOT
@@ -98,7 +98,7 @@ Expected result is `ok:true`, the same trusted receipt digest and expected commi
 | `receipt mismatch` | `verify` hashes `receipt.json` against supplied pin. | Obtain the intended receipt and trusted pin independently; do not substitute the observed hash without verifying provenance. Repeat verify with the correct complete package; wrong pin must still fail. |
 | `build mismatch` | `verify` compares OS, architecture, revision, `passed`, and hashes. | Identify mismatched file or target; restore a complete trusted package for the correct platform. Repeat valid and altered-artifact checks. |
 | `unexpected catalog`, `missing <id>`, `access mismatch <id>` | `smoke` compares manifest against live tool list and annotations. | Fix the actual manifest/server disagreement after reviewing access. Repeat Developer's complete suite and Release CI; ensure unexpected IDs still fail. |
-| `mutation contract mismatch <id>` or `invalid default arguments <id>` | `smoke` requires exact mutation schema/annotations or `{}`-valid safe input. | Fix the reviewed manifest or server, not the safety classification to bypass the check; rerun both mixed-contract and safe-call tests. |
+| `mutation contract mismatch <id>` or `invalid default arguments <id>` | `smoke` requires exact mutation schema/annotations or valid safe input. | Check the reviewed manifest and `--contract` fixtures. Never weaken required fields or access classifications. |
 | `different module in installation root` | `apply` verifies the old slot and checks repository identity. | Use the correct dedicated root for that module; repeat in an isolated root and confirm cross-module use still fails. |
 | `launcher mismatch` or lock acquisition failure | `apply` checks launcher bytes and `deploy.lock`. | Investigate the trusted launcher or active owner of the lock; do not force unlock or overwrite. Recheck after resolving the actual cause. |
 | `UNVERIFIED_BUILD` | `Kit::verified` calls local `verify` and compares the embedded build commit. | Inspect receipt location, artifact bytes and build identity, then independently verify the trusted package. Rerun both CLI verify and MCP `release.verify`. |

@@ -41,13 +41,16 @@ fn hashes(dir: &Path, names: Vec<String>) -> Result<Value> {
     }
     Ok(obj)
 }
-fn verify(dir: &Path, pin: Option<&str>) -> Result<Value> {
-    let path = dir.join("receipt.json");
-    let hash = digest(&path)?;
+fn read_receipt(dir: &Path, pin: Option<&str>) -> Result<(Value, String)> {
+    let bytes = fs::read(dir.join("receipt.json"))?;
+    let hash = format!("{:x}", Sha256::digest(&bytes));
     if let Some(p) = pin {
         ensure!(hash == p, "receipt mismatch")
     }
-    let r: Value = serde_json::from_slice(&fs::read(path)?)?;
+    Ok((serde_json::from_slice(&bytes)?, hash))
+}
+fn verify(dir: &Path, pin: Option<&str>) -> Result<Value> {
+    let (r, hash) = read_receipt(dir, pin)?;
     let legacy = r.get("repository").is_none();
     ensure!(
         !legacy || !dir.join("module.json").try_exists()?,
@@ -112,7 +115,36 @@ impl Kit {
         }
     }
 }
-async fn smoke(dir: &Path, sha: &str) -> Result<()> {
+fn probe_arguments(module: &Module, suite: &Value) -> Result<Value> {
+    let cases = suite["contracts"].as_array().context("missing contracts")?;
+    ensure!(
+        suite["schema_version"] == 1
+            && suite["args"] == json!(module.args)
+            && cases.len() == module.tools.len(),
+        "contract mismatch"
+    );
+    let mut args = json!({});
+    for tool in &module.tools {
+        let case = cases
+            .iter()
+            .find(|c| c["tool"] == tool.id)
+            .with_context(|| format!("missing contract {}", tool.id))?;
+        let input = case["arguments"].as_object().context("invalid arguments")?;
+        ensure!(
+            case.get("metadata_only").unwrap_or(&Value::Bool(false)) == tool.metadata_only
+                && (!tool.metadata_only || input.is_empty()),
+            "contract access mismatch {}",
+            tool.id
+        );
+        if !tool.metadata_only {
+            args[&tool.id] = case["arguments"].clone();
+        }
+    }
+    Ok(args)
+}
+async fn smoke(dir: &Path, pin: &str) -> Result<()> {
+    let (receipt, _) = read_receipt(dir, Some(pin))?;
+    let sha = receipt["commit"].as_str().context("missing sha")?;
     let module = Module::installed(dir)?;
     let mut c =
         tokio::process::Command::new(dir.canonicalize()?.join(filename(&module.executable)));
@@ -137,6 +169,7 @@ async fn smoke(dir: &Path, sha: &str) -> Result<()> {
         .await?;
     let tools = client.list_all_tools().await?;
     ensure!(tools.len() == module.tools.len(), "unexpected catalog");
+    let mut calls = Vec::new();
     for tool in &module.tools {
         let id = tool.id.as_str();
         let entry = tools
@@ -159,16 +192,17 @@ async fn smoke(dir: &Path, sha: &str) -> Result<()> {
                 "mutation contract mismatch {id}"
             );
         } else {
-            ensure!(
-                validator.is_valid(&json!({})),
-                "invalid default arguments {id}"
-            );
+            let args = match receipt.get("probe_arguments") {
+                Some(inputs) => &inputs[id],
+                None => &json!({}),
+            };
+            ensure!(validator.is_valid(args), "invalid default arguments {id}");
+            calls.push((id, args.as_object().context("invalid arguments")?.clone()));
         }
     }
-    for tool in module.tools.iter().filter(|t| !t.metadata_only) {
-        let id = tool.id.as_str();
+    for (id, args) in calls {
         let r = client
-            .call_tool(CallToolRequestParams::new(id.to_owned()).with_arguments(Default::default()))
+            .call_tool(CallToolRequestParams::new(id.to_owned()).with_arguments(args))
             .await?;
         let v = r.structured_content.context("empty response")?;
         ensure!(
@@ -184,8 +218,8 @@ async fn smoke(dir: &Path, sha: &str) -> Result<()> {
     client.cancel().await?;
     Ok(())
 }
-async fn probe(dir: &Path, sha: &str) -> Result<()> {
-    tokio::time::timeout(Duration::from_secs(30), smoke(dir, sha)).await?
+async fn probe(dir: &Path, pin: &str) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(30), smoke(dir, pin)).await?
 }
 fn read(bin: &str, args: &[&str]) -> Result<String> {
     let o = Command::new(bin).args(args).output()?;
@@ -210,7 +244,7 @@ fn save(p: &Path, v: &Value) -> Result<()> {
     tmp.persist(p)?;
     Ok(())
 }
-async fn ci(companions: Vec<String>) -> Result<Value> {
+async fn ci(companions: Vec<String>, contract: Option<String>) -> Result<Value> {
     let sha = head()?;
     let mut r = identity();
     r["commit"] = json!(sha);
@@ -225,6 +259,18 @@ async fn ci(companions: Vec<String>) -> Result<Value> {
         .current_dir(work.path())
         .args(["checkout", "-q", "--detach", &sha]))?;
     let module = Module::read(work.path())?;
+    if let Some(name) = contract {
+        ensure!(
+            Path::new(&name)
+                .file_name()
+                .is_some_and(|f| f == name.as_str()),
+            "expected a contract filename"
+        );
+        let path = work.path().join(name);
+        ensure!(path.symlink_metadata()?.is_file(), "invalid contract file");
+        let suite = serde_json::from_slice(&fs::read(path)?)?;
+        r["probe_arguments"] = probe_arguments(&module, &suite)?;
+    }
     r["module"] = json!(module.module);
     r["repository"] = json!(module.repository);
     r["executable"] = json!(module.executable);
@@ -295,12 +341,12 @@ async fn ci(companions: Vec<String>) -> Result<Value> {
         sums.push_str(&format!("{}  {f}\n", digest(&tmp.path().join(&f))?));
     }
     fs::write(tmp.path().join("SHA256SUMS"), sums)?;
-    probe(tmp.path(), &sha).await?;
     let sandbox = tempfile::tempdir()?;
     let pin = digest(&tmp.path().join("receipt.json"))?;
+    probe(tmp.path(), &pin).await?;
     apply(tmp.path(), sandbox.path(), &pin).await?;
     apply(tmp.path(), sandbox.path(), &pin).await?;
-    ensure!(active(sandbox.path())?.1 == sha, "activation mismatch");
+    ensure!(active(sandbox.path())?.1 == pin, "activation mismatch");
     ensure!(head()? == sha, "source changed");
     let dst = PathBuf::from(format!("dist/{sha}-{OS}-{ARCH}"));
     fs::create_dir_all("dist")?;
@@ -322,8 +368,10 @@ fn active(root: &Path) -> Result<(PathBuf, String)> {
         "invalid pin"
     );
     let dir = root.join(pin);
-    let r = verify(&dir, Some(pin))?;
-    Ok((dir, r["commit"].as_str().context("commit")?.into()))
+    verify(&dir, Some(pin))?["commit"]
+        .as_str()
+        .context("commit")?;
+    Ok((dir, pin.into()))
 }
 async fn apply(src: &Path, root: &Path, pin: &str) -> Result<Value> {
     let r = verify(src, Some(pin))?;
@@ -361,7 +409,7 @@ async fn apply(src: &Path, root: &Path, pin: &str) -> Result<Value> {
     if !dir.try_exists()? {
         let tmp = tempfile::tempdir_in(&root)?;
         let files = if src.join("module.json").try_exists()? {
-            let receipt: Value = serde_json::from_slice(&fs::read(src.join("receipt.json"))?)?;
+            let (receipt, _) = read_receipt(src, Some(pin))?;
             Module::read(src)?.files(&serde_json::from_value::<Vec<String>>(
                 receipt["companions"].clone(),
             )?)?
@@ -375,7 +423,7 @@ async fn apply(src: &Path, root: &Path, pin: &str) -> Result<Value> {
         fs::rename(tmp.path(), &dir)?;
     }
     verify(&dir, Some(pin))?;
-    probe(&dir, r["commit"].as_str().context("missing sha")?).await?;
+    probe(&dir, pin).await?;
     let mut audit = fs::File::options()
         .create(true)
         .append(true)
@@ -387,15 +435,15 @@ async fn apply(src: &Path, root: &Path, pin: &str) -> Result<Value> {
     )?;
     save(&ptr, &r)?;
     let post = async {
-        let (d, s) = active(&root)?;
-        probe(&d, &s).await
+        let (d, current_pin) = active(&root)?;
+        probe(&d, &current_pin).await
     }
     .await;
     if let Err(e) = post {
         if let Some(old) = prev {
             save(&ptr, &old)?;
-            let (d, s) = active(&root)?;
-            probe(&d, &s).await?;
+            let (d, previous_pin) = active(&root)?;
+            probe(&d, &previous_pin).await?;
         } else {
             fs::remove_file(&ptr)?;
         }
@@ -420,6 +468,8 @@ enum Action {
     Ci {
         #[arg(long = "include-bin")]
         companions: Vec<String>,
+        #[arg(long)]
+        contract: Option<String>,
     },
     Verify {
         dir: PathBuf,
@@ -459,10 +509,13 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         Action::Info => identity(),
-        Action::Ci { companions } => ci(companions).await?,
+        Action::Ci {
+            companions,
+            contract,
+        } => ci(companions, contract).await?,
         Action::Verify { dir, receipt } => {
             let r = verify(&dir, Some(&receipt))?;
-            probe(&dir, r["commit"].as_str().context("commit")?).await?;
+            probe(&dir, &receipt).await?;
             r
         }
         Action::Apply { dir, root, confirm } => apply(&dir, &root, &confirm).await?,
@@ -485,7 +538,7 @@ async fn main() -> Result<()> {
                     && read("git", &["log", "-1", "--format=%B"])?.contains("[skip ci]"),
                 "approval mismatch"
             );
-            probe(&dir, &confirm).await?;
+            probe(&dir, &receipt).await?;
             let repo = &repository;
             ensure!(
                 r["repository"] == repository
@@ -524,6 +577,28 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ci_accepts_explicit_contract() {
+        Cli::try_parse_from(["release", "ci", "--contract", "files.contract.json"]).unwrap();
+    }
+    #[test]
+    fn only_read_only_inputs_are_carried_into_receipts() -> Result<()> {
+        let mut doc: Value = serde_json::from_str(include_str!("../../module.json"))?;
+        doc["tools"][1]["metadata_only"] = json!(true);
+        doc["tools"][1]["input_schema"] = json!({"type":"object"});
+        let module = Module::parse(&serde_json::to_vec(&doc)?)?;
+        let mut suite = json!({"schema_version":1,"args":module.args,"contracts":[
+            {"tool":module.tools[1].id,"arguments":{},"metadata_only":true},
+            {"tool":module.tools[0].id,"arguments":{"path":"."}}
+        ]});
+        let args = probe_arguments(&module, &suite)?;
+        assert_eq!(args, json!({(module.tools[0].id.clone()):{"path":"."}}));
+        suite["contracts"][0]["arguments"] = json!({"path":"."});
+        assert!(probe_arguments(&module, &suite).is_err());
+        suite["contracts"][0] = suite["contracts"][1].clone();
+        assert!(probe_arguments(&module, &suite).is_err());
+        Ok(())
+    }
     #[test]
     fn changed_bytes_rejected() -> Result<()> {
         let tmp = tempfile::tempdir()?;
