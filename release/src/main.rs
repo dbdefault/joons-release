@@ -324,11 +324,12 @@ async fn ci(companions: Vec<String>) -> Result<Value> {
     ensure!(head()? == sha, "source changed");
     ensure_dist_dir_available(&dst)?;
     fs::create_dir_all("dist")?;
-    fs::create_dir(&dst)?;
+    let stage = tempfile::tempdir_in("dist")?;
     for e in fs::read_dir(tmp.path())? {
         let e = e?;
-        fs::copy(e.path(), dst.join(e.file_name()))?;
+        fs::copy(e.path(), stage.path().join(e.file_name()))?;
     }
+    fs::rename(stage.path(), &dst)?;
 
     let mut result = verify(&dst, Some(&digest(&tmp.path().join("receipt.json"))?))?;
     result["dir"] = json!(dst);
