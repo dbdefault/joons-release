@@ -218,6 +218,8 @@ async fn ci(companions: Vec<String>) -> Result<Value> {
     r["cargo"] = json!(read("cargo", &["-V"])?);
     r["rust"] = json!(read("rustc", &["-V"])?);
     let work = tempfile::tempdir()?;
+    let dst = PathBuf::from(format!("dist/{sha}-{OS}-{ARCH}"));
+    ensure_dist_dir_available(&dst)?;
     run(Command::new("git")
         .args(["clone", "--quiet", "--no-local", "."])
         .arg(work.path()))?;
@@ -302,7 +304,7 @@ async fn ci(companions: Vec<String>) -> Result<Value> {
     apply(tmp.path(), sandbox.path(), &pin).await?;
     ensure!(active(sandbox.path())?.1 == sha, "activation mismatch");
     ensure!(head()? == sha, "source changed");
-    let dst = PathBuf::from(format!("dist/{sha}-{OS}-{ARCH}"));
+    ensure_dist_dir_available(&dst)?;
     fs::create_dir_all("dist")?;
     fs::create_dir(&dst)?;
     for e in fs::read_dir(tmp.path())? {
@@ -325,6 +327,15 @@ fn active(root: &Path) -> Result<(PathBuf, String)> {
     let r = verify(&dir, Some(pin))?;
     Ok((dir, r["commit"].as_str().context("commit")?.into()))
 }
+fn ensure_dist_dir_available(dst: &Path) -> Result<()> {
+    ensure!(
+        !dst.try_exists()?,
+        "output directory already exists (refusing to overwrite or build conflicting profile for same commit): {}",
+        dst.display()
+    );
+    Ok(())
+}
+
 async fn apply(src: &Path, root: &Path, pin: &str) -> Result<Value> {
     let r = verify(src, Some(pin))?;
     fs::create_dir_all(root)?;
@@ -579,5 +590,21 @@ mod tests {
     #[test]
     fn missing_current_fails() {
         assert!(active(tempfile::tempdir().unwrap().path()).is_err())
+    }
+}
+
+#[cfg(test)]
+mod dist_collision_tests {
+    use super::*;
+
+    #[test]
+    fn refuses_existing_dist_output_directory_before_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let existing = tmp.path().join("abc-linux-x86_64");
+        fs::create_dir(&existing).unwrap();
+        assert!(ensure_dist_dir_available(&existing).is_err());
+
+        let fresh = tmp.path().join("def-linux-x86_64");
+        assert!(ensure_dist_dir_available(&fresh).is_ok());
     }
 }
