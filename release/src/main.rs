@@ -27,7 +27,18 @@ fn filename(n: &str) -> String {
     format!("{n}{EXE_SUFFIX}")
 }
 fn digest(path: &Path) -> Result<String> {
-    Ok(format!("{:x}", Sha256::digest(fs::read(path)?)))
+    use std::io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 fn identity() -> Value {
     json!({"product":"JOONS 3.0","module":"JOONS Release 261218","revision":REV,"commit":SHA,"os":OS,"arch":ARCH})
@@ -252,6 +263,8 @@ async fn ci(companions: Vec<String>, contract: Option<String>) -> Result<Value> 
     r["cargo"] = json!(read("cargo", &["-V"])?);
     r["rust"] = json!(read("rustc", &["-V"])?);
     let work = tempfile::tempdir()?;
+    let dst = PathBuf::from(format!("dist/{sha}-{OS}-{ARCH}"));
+    ensure_dist_dir_available(&dst)?;
     run(Command::new("git")
         .args(["clone", "--quiet", "--no-local", "."])
         .arg(work.path()))?;
@@ -344,17 +357,25 @@ async fn ci(companions: Vec<String>, contract: Option<String>) -> Result<Value> 
     let sandbox = tempfile::tempdir()?;
     let pin = digest(&tmp.path().join("receipt.json"))?;
     probe(tmp.path(), &pin).await?;
-    apply(tmp.path(), sandbox.path(), &pin).await?;
-    apply(tmp.path(), sandbox.path(), &pin).await?;
+    let first = apply(tmp.path(), sandbox.path(), &pin).await?;
+    let ptr_first = fs::read(sandbox.path().join("current.json"))?;
+    let second = apply(tmp.path(), sandbox.path(), &pin).await?;
+    let ptr_second = fs::read(sandbox.path().join("current.json"))?;
+    ensure!(ptr_first == ptr_second, "re-apply pointer changed");
+    ensure!(
+        first["mcpServers"] == second["mcpServers"],
+        "re-apply launcher changed"
+    );
     ensure!(active(sandbox.path())?.1 == pin, "activation mismatch");
     ensure!(head()? == sha, "source changed");
-    let dst = PathBuf::from(format!("dist/{sha}-{OS}-{ARCH}"));
+    ensure_dist_dir_available(&dst)?;
     fs::create_dir_all("dist")?;
-    fs::create_dir(&dst)?;
+    let stage = tempfile::tempdir_in("dist")?;
     for e in fs::read_dir(tmp.path())? {
         let e = e?;
-        fs::copy(e.path(), dst.join(e.file_name()))?;
+        fs::copy(e.path(), stage.path().join(e.file_name()))?;
     }
+    fs::rename(stage.path(), &dst)?;
 
     let mut result = verify(&dst, Some(&digest(&tmp.path().join("receipt.json"))?))?;
     result["dir"] = json!(dst);
@@ -373,6 +394,15 @@ fn active(root: &Path) -> Result<(PathBuf, String)> {
         .context("commit")?;
     Ok((dir, pin.into()))
 }
+fn ensure_dist_dir_available(dst: &Path) -> Result<()> {
+    ensure!(
+        !dst.try_exists()?,
+        "output directory already exists (refusing to overwrite or build conflicting profile for same commit): {}",
+        dst.display()
+    );
+    Ok(())
+}
+
 async fn apply(src: &Path, root: &Path, pin: &str) -> Result<Value> {
     let r = verify(src, Some(pin))?;
     fs::create_dir_all(root)?;
@@ -654,5 +684,21 @@ mod tests {
     #[test]
     fn missing_current_fails() {
         assert!(active(tempfile::tempdir().unwrap().path()).is_err())
+    }
+}
+
+#[cfg(test)]
+mod dist_collision_tests {
+    use super::*;
+
+    #[test]
+    fn refuses_existing_dist_output_directory_before_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let existing = tmp.path().join("abc-linux-x86_64");
+        fs::create_dir(&existing).unwrap();
+        assert!(ensure_dist_dir_available(&existing).is_err());
+
+        let fresh = tmp.path().join("def-linux-x86_64");
+        assert!(ensure_dist_dir_available(&fresh).is_ok());
     }
 }
