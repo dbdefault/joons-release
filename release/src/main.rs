@@ -27,7 +27,18 @@ fn filename(n: &str) -> String {
     format!("{n}{EXE_SUFFIX}")
 }
 fn digest(path: &Path) -> Result<String> {
-    Ok(format!("{:x}", Sha256::digest(fs::read(path)?)))
+    use std::io::Read;
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 fn identity() -> Value {
     json!({"product":"JOONS 3.0","module":"JOONS Release 261218","revision":REV,"commit":SHA,"os":OS,"arch":ARCH})
