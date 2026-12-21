@@ -311,8 +311,15 @@ async fn ci(companions: Vec<String>) -> Result<Value> {
     probe(tmp.path(), &sha).await?;
     let sandbox = tempfile::tempdir()?;
     let pin = digest(&tmp.path().join("receipt.json"))?;
-    apply(tmp.path(), sandbox.path(), &pin).await?;
-    apply(tmp.path(), sandbox.path(), &pin).await?;
+    let first = apply(tmp.path(), sandbox.path(), &pin).await?;
+    let ptr_first = fs::read(sandbox.path().join("current.json"))?;
+    let second = apply(tmp.path(), sandbox.path(), &pin).await?;
+    let ptr_second = fs::read(sandbox.path().join("current.json"))?;
+    ensure!(ptr_first == ptr_second, "re-apply pointer changed");
+    ensure!(
+        first["mcpServers"] == second["mcpServers"],
+        "re-apply launcher changed"
+    );
     ensure!(active(sandbox.path())?.1 == sha, "activation mismatch");
     ensure!(head()? == sha, "source changed");
     ensure_dist_dir_available(&dst)?;
