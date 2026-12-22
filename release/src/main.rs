@@ -89,9 +89,20 @@ fn verify(dir: &Path, pin: Option<&str>) -> Result<Value> {
             && r["files"] == hashes(dir, files)?,
         "build mismatch"
     );
-    Ok(
-        json!({"ok":true,"commit":r["commit"],"receipt":hash,"executable":module.executable,"repository":module.repository}),
-    )
+    let exe_name = filename(&module.executable);
+    let source_ref = r["commit"]
+        .as_str()
+        .map(|c| format!("{}@{c}", module.repository));
+    Ok(json!({
+        "ok": true,
+        "commit": r["commit"],
+        "source_ref": source_ref,
+        "revision": r["revision"],
+        "receipt": hash,
+        "executable": module.executable,
+        "executable_sha256": r["files"].get(&exe_name).cloned().unwrap_or(Value::Null),
+        "repository": module.repository
+    }))
 }
 #[derive(Clone)]
 struct Kit {
@@ -664,7 +675,10 @@ mod tests {
         r["passed"] = json!(true);
         save(&d.join("receipt.json"), &r)?;
         let pin = digest(&d.join("receipt.json"))?;
-        verify(d, Some(&pin))?;
+        let verified = verify(d, Some(&pin))?;
+        assert!(verified["source_ref"].as_str().unwrap_or("").contains('@'));
+        assert!(verified["revision"].as_str().is_some());
+        assert!(verified["executable_sha256"].as_str().is_some());
         assert!(verify(d, Some("bad")).is_err());
         fs::write(d.join(filename("joons-release")), "oops")?;
         assert!(verify(d, Some(&pin)).is_err());
