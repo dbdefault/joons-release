@@ -746,8 +746,13 @@ mod dist_collision_tests {
         let module: Module = serde_json::from_str(include_str!("../../module.json")).unwrap();
 
         let single_obj = json!({"tool": "release.info", "arguments": {}, "expected": {"ok": true}});
-        let err_single = probe_arguments(&module, &single_obj).unwrap_err().to_string();
-        assert!(err_single.contains("single-object developer contract"), "{err_single}");
+        let err_single = probe_arguments(&module, &single_obj)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err_single.contains("single-object developer contract"),
+            "{err_single}"
+        );
 
         let missing_args = json!({
             "schema_version": 1,
@@ -756,8 +761,13 @@ mod dist_collision_tests {
                 {"tool": "release.verify", "arguments": {}}
             ]
         });
-        let err_missing = probe_arguments(&module, &missing_args).unwrap_err().to_string();
-        assert!(err_missing.contains("field 'args' missing"), "{err_missing}");
+        let err_missing = probe_arguments(&module, &missing_args)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err_missing.contains("field 'args' missing"),
+            "{err_missing}"
+        );
 
         let wrong_args = json!({
             "schema_version": 1,
@@ -767,7 +777,9 @@ mod dist_collision_tests {
                 {"tool": "release.verify", "arguments": {}}
             ]
         });
-        let err_wrong = probe_arguments(&module, &wrong_args).unwrap_err().to_string();
+        let err_wrong = probe_arguments(&module, &wrong_args)
+            .unwrap_err()
+            .to_string();
         assert!(err_wrong.contains("field 'args' mismatch"), "{err_wrong}");
 
         let valid = json!({
