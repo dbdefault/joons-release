@@ -127,12 +127,37 @@ impl Kit {
     }
 }
 fn probe_arguments(module: &Module, suite: &Value) -> Result<Value> {
-    let cases = suite["contracts"].as_array().context("missing contracts")?;
+    let Some(cases) = suite.get("contracts").and_then(Value::as_array) else {
+        if suite.get("tool").is_some() {
+            anyhow::bail!(
+                "field 'contracts' missing: release ci requires suite format (schema_version=1, args, contracts[]) rather than a single-object developer contract"
+            );
+        }
+        anyhow::bail!(
+            "field 'contracts' missing or not an array (release ci requires suite format with schema_version=1, explicit args, and contracts[])"
+        );
+    };
     ensure!(
-        suite["schema_version"] == 1
-            && suite["args"] == json!(module.args)
-            && cases.len() == module.tools.len(),
-        "contract mismatch"
+        suite.get("schema_version") == Some(&json!(1)),
+        "field 'schema_version' mismatch: expected 1, got {}",
+        suite.get("schema_version").unwrap_or(&Value::Null)
+    );
+    let Some(suite_args) = suite.get("args") else {
+        anyhow::bail!(
+            "field 'args' missing: release ci requires explicit literal 'args' matching module.json (unlike developer's optional args)"
+        );
+    };
+    ensure!(
+        *suite_args == json!(module.args),
+        "field 'args' mismatch: contract has {}, module.json has {}",
+        suite_args,
+        json!(module.args)
+    );
+    ensure!(
+        cases.len() == module.tools.len(),
+        "field 'contracts' length mismatch: contract has {} entries, module.json declares {} tools",
+        cases.len(),
+        module.tools.len()
     );
     let mut args = json!({});
     for tool in &module.tools {
@@ -700,5 +725,46 @@ mod dist_collision_tests {
 
         let fresh = tmp.path().join("def-linux-x86_64");
         assert!(ensure_dist_dir_available(&fresh).is_ok());
+    }
+
+    #[test]
+    fn probe_arguments_reports_field_specific_format_and_args_errors() {
+        let module: Module = serde_json::from_str(include_str!("../../module.json")).unwrap();
+
+        let single_obj = json!({"tool": "release.info", "arguments": {}, "expected": {"ok": true}});
+        let err_single = probe_arguments(&module, &single_obj).unwrap_err().to_string();
+        assert!(err_single.contains("single-object developer contract"), "{err_single}");
+
+        let missing_args = json!({
+            "schema_version": 1,
+            "contracts": [
+                {"tool": "release.info", "arguments": {}},
+                {"tool": "release.verify", "arguments": {}}
+            ]
+        });
+        let err_missing = probe_arguments(&module, &missing_args).unwrap_err().to_string();
+        assert!(err_missing.contains("field 'args' missing"), "{err_missing}");
+
+        let wrong_args = json!({
+            "schema_version": 1,
+            "args": ["mcp"],
+            "contracts": [
+                {"tool": "release.info", "arguments": {}},
+                {"tool": "release.verify", "arguments": {}}
+            ]
+        });
+        let err_wrong = probe_arguments(&module, &wrong_args).unwrap_err().to_string();
+        assert!(err_wrong.contains("field 'args' mismatch"), "{err_wrong}");
+
+        let valid = json!({
+            "schema_version": 1,
+            "args": ["serve"],
+            "contracts": [
+                {"tool": "release.info", "arguments": {"k": "v"}},
+                {"tool": "release.verify", "arguments": {}}
+            ]
+        });
+        let ok = probe_arguments(&module, &valid).unwrap();
+        assert_eq!(ok["release.info"]["k"], "v");
     }
 }
